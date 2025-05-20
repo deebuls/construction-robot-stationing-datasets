@@ -1,6 +1,6 @@
 # Construction Robot Stationing Datasets
 
-This repository contains the stationing datasets used in the publication "Enhancing Robotic Precision in Construction: A Modular Factor Graph-based Framework for Deflection and Backlash Compensation Using High-Accuracy Accelerometers" recorded on Trailblazer, a prototype of the [Hilti JaiBot](https://www.hilti.group/content/hilti/CP/XX/en/company/media-relations/media-releases/Jaibot.html).
+This repository contains the stationing datasets used in the publication "[Enhancing Robotic Precision in Construction: A Modular Factor Graph-based Framework for Deflection and Backlash Compensation Using High-Accuracy Accelerometers"](https://doi.org/10.1109/LRA.2024.3506276) (DOI 10.1109/LRA.2024.3506276) recorded on Trailblazer, a prototype of the [Hilti JaiBot](https://www.hilti.group/content/hilti/CP/XX/en/company/media-relations/media-releases/Jaibot.html).
 
 ![Trailblazer](data/images/trailblazer.jpg)
 
@@ -85,3 +85,22 @@ We used the following standard deviations for our measurements (all derived from
 | Total Station Position Measurement | [0.75e-3, 0.75e-3, 0.75e-3]                | [m]     |
 | Total Station Gravity Alignment    | [4.848e-5, 4.848e-5]             | [rad]   |
 | Accelerometers                     | [4.3610059e-4, 4.3610059e-4, 4.3610059e-4] | [m/s^2] |
+
+## Citation
+Please cite this dataset as follows:
+
+        @ARTICLE{kindle_enhancing,
+                author={Kindle, Julien and Loetscher, Michael and Alessandretti, Andrea and Cadena, Cesar and Hutter,
+                Marco},
+                journal={IEEE Robotics and Automation Letters},
+                title={Enhancing {Robotic} {Precision} in {Construction}: A {Modular} {Factor} {Graph}-{Based} {
+                Framework} to {Deflection} and {Backlash} {Compensation} using {High}-{Accuracy} {Accelerometers}},
+                year={2025},
+                volume={10},
+                number={1},
+                pages={288-295},
+                keywords={Robots;Accuracy;Kinematics;Accelerometers;Robot sensing systems;Position measurement;Robot
+                kinematics;End effectors;Measurement uncertainty;Calibration;Robotics and automation in construction
+                ;localization;sensor fusion},
+                doi={10.1109/LRA.2024.3506276}
+        }
