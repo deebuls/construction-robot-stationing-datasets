@@ -10,6 +10,7 @@ from matplotlib import pyplot as plt
 CALIBRATION_DATASET_PATH = "data/datasets/flat.yaml"
 EVALUATION_DATASET_PATH = "data/datasets/pallet.yaml"
 URDF_PATH = "data/trailblazer.urdf"
+CKPT_PATH = "surrogate_train_data.npz"
 
 import torch
 from train_surrogate import DeflectionSurrogateMLP
@@ -81,6 +82,7 @@ if __name__ == "__main__":
     # Load URDF
     robot = kp.build_chain_from_urdf(open(URDF_PATH).read())
 
+    surrogate_model, x_mean, x_std = load_surrogate(CKPT_PATH)
     # Read in datasets
     _, calibration_measurements = read_dataset_from_yaml(
         CALIBRATION_DATASET_PATH, StationingShape.CROSS)
@@ -124,30 +126,6 @@ if __name__ == "__main__":
             hand_eye_position_factor, measurement.t_plt_prism, gtsam.Pose3(T_base_ee), 0, 1))
         graph_calib.add(gf)
 
-        delta_p_base, surr_sigmas = predict_surrogate(
-            surrogate_model, x_mean, x_std, measurement.joint_states
-        )
-
-# Apply base-frame surrogate correction to rigid FK base-to-EE transform
-        T_base_ee_corr = T_base_ee.copy()
-        T_base_ee_corr[0:3, 3] += delta_p_base
-
-# Add a small floor (e.g. 0.5 mm) so zero-variance predictions cannot over-constrain GTSAM
-        factor_sigmas = np.sqrt(surr_sigmas**2 + 0.0005**2)
-        surr_noise = gtsam.noiseModel.Diagonal.Sigmas(factor_sigmas)
-
-        gf = gtsam.CustomFactor(
-            surr_noise,
-            [T_world_base_key, t_ee_prism_key],
-            partial(
-                hand_eye_position_factor,
-                measurement.t_plt_prism,
-                gtsam.Pose3(T_base_ee_corr),
-                0,
-                1,
-            ),
-        )
-        graph_calib.add(gf)
 
     # Optimize the factor graph
     params = gtsam.GaussNewtonParams()
@@ -201,6 +179,38 @@ if __name__ == "__main__":
         T_world_base_est = result.atPose3(T_world_base_key)
 
         # Calculate errors
+        for measurement in station.stationing_measurements:
+            joint_config = {
+                joint_name: measurement.joint_states[i]
+                for i, joint_name in enumerate(measurement.joint_names)
+            }
+            fk_res = robot.forward_kinematics(joint_config)
+            T_base_ee = fk_res["dsr_link6"].matrix()
+
+            delta_p_base, surr_sigmas = predict_surrogate(
+                surrogate_model, x_mean, x_std, measurement.joint_states
+            )
+
+            T_base_ee_corr = T_base_ee.copy()
+            T_base_ee_corr[0:3, 3] += delta_p_base
+
+            factor_sigmas = np.sqrt(surr_sigmas**2 + 0.0005**2)
+            surr_noise = gtsam.noiseModel.Diagonal.Sigmas(factor_sigmas)
+
+            # ONLY add the surrogate-corrected factor (do not also add the rigid factor)
+            gf = gtsam.CustomFactor(
+                surr_noise,
+                [T_world_base_key, t_ee_prism_key],
+                partial(
+                    hand_eye_position_factor,
+                    measurement.t_plt_prism,
+                    gtsam.Pose3(T_base_ee_corr),
+                    0,
+                    1,
+                ),
+            )
+            graph_eval.add(gf)
+
         for evaluation_measurement in station.evaluation_measurements:
             # Forward kinematics for T_base_ee
             joint_config = {joint_name: evaluation_measurement.joint_states[i] for i, joint_name in enumerate(

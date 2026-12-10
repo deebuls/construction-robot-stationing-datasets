@@ -6,7 +6,9 @@ from include.measurement import StationingShape, read_dataset_from_yaml
 URDF_PATH = "data/trailblazer.urdf"
 TRAIN_FILES = [
     "data/datasets/flat.yaml",
-    "data/datasets/pallet.yaml",
+    "data/datasets/wood_left_track.yaml",
+    "data/datasets/seesaw.yaml",
+    "data/datasets/diagonal_wood.yaml",
     "data/datasets/orthogonal_wood.yaml",
 ]
 
@@ -26,7 +28,7 @@ def extract_features_and_targets(yaml_paths: list[str], urdf_path: str):
 
             fk_pts = []
             plt_pts = []
-            q_vecs = []
+            x_vecs = []
 
             for m in all_meas:
                 q_dict = {
@@ -37,7 +39,10 @@ def extract_features_and_targets(yaml_paths: list[str], urdf_path: str):
 
                 fk_pts.append(t_base_fk)
                 plt_pts.append(np.asarray(m.t_plt_prism, dtype=np.float64))
-                q_vecs.append(np.asarray(m.joint_states, dtype=np.float32))
+                q_vec = np.asarray(m.joint_states, dtype=np.float32).ravel()
+                a_base = np.asarray(m.a_base, dtype=np.float32).ravel()
+                a_column = np.asarray(m.a_column, dtype=np.float32).ravel()
+                x_vecs.append(np.concatenate([q_vec, a_base, a_column]))
 
             fk_pts = np.asarray(fk_pts)
             plt_pts = np.asarray(plt_pts)
@@ -47,9 +52,9 @@ def extract_features_and_targets(yaml_paths: list[str], urdf_path: str):
             gt_base_pts = (R_base_plt @ plt_pts.T).T + t_base_plt
             residuals = (gt_base_pts - fk_pts).astype(np.float32)
 
-            for q, res in zip(q_vecs, residuals):
+            for x, res in zip(x_vecs, residuals):
                 # Append accelerometer fields here if exposed on `m` (e.g. m.acc_base, m.acc_tip)
-                X_list.append(q)
+                X_list.append(x)
                 Y_list.append(res)
 
     return np.asarray(X_list), np.asarray(Y_list)
