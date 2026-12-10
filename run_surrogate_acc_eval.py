@@ -20,6 +20,8 @@ USE_GRAVITY_TILT_FACTOR = True
 # Accelerometer at rest measures the specific force, i.e. it points "up" (+z world).
 # Flip to -1.0 if your sensor reports gravity itself (pointing down).
 ACC_SIGN = 1.0
+TILT_SIGMA = 0.02      # unit-vector units (~1 deg)
+SIGMA_FLOOR = 0.001    # m, same as rigid baseline
 WORLD_UP = np.array([0.0, 0.0, 1.0])
 
 
@@ -104,7 +106,7 @@ def build_and_solve_station_graph(
     graph_eval.add(gtsam.PriorFactorPoint3(t_ee_prism_key, t_ee_prism_est, frozen_prior))
 
     rigid_noise = gtsam.noiseModel.Diagonal.Sigmas(np.array([0.001] * 3))
-    tilt_noise = gtsam.noiseModel.Diagonal.Sigmas(np.array([0.005] * 3))
+    tilt_noise = gtsam.noiseModel.Diagonal.Sigmas(np.array([TILT_SIGMA] * 3))
 
     for measurement in station.stationing_measurements:
         T_base_ee = fk_T_base_ee(robot, measurement)
@@ -113,8 +115,8 @@ def build_and_solve_station_graph(
             delta_p_base, surr_sigmas = predict_surrogate_acc(surrogate_bundle, measurement)
             T_base_ee = T_base_ee.copy()
             T_base_ee[0:3, 3] += delta_p_base
-            # Floor at 0.5 mm so tight predicted variance cannot over-constrain GTSAM
-            noise = gtsam.noiseModel.Diagonal.Sigmas(np.sqrt(surr_sigmas**2 + 0.0005**2))
+            # Floor so tight predicted variance cannot over-constrain GTSAM
+            noise = gtsam.noiseModel.Diagonal.Sigmas(np.sqrt(surr_sigmas**2 + SIGMA_FLOOR**2))
         else:
             noise = rigid_noise
 
@@ -123,15 +125,17 @@ def build_and_solve_station_graph(
             partial(hand_eye_position_factor, measurement.t_plt_prism,
                     gtsam.Pose3(T_base_ee), 0, 1)))
 
-        # Optional gravity/tilt factor if base accelerometer is present
-        if use_tilt:
-            acc = get_acc_base(measurement)
-            if acc is not None:
-                norm = np.linalg.norm(acc)
-                if norm > 1e-6:
-                    u = ACC_SIGN * acc / norm
-                    graph_eval.add(gtsam.CustomFactor(
-                        tilt_noise, [T_world_base_key], partial(gravity_tilt_factor, u)))
+    # Single gravity/tilt factor per station from the mean accelerometer direction
+    # (one factor per measurement would multiply its weight by the number of points)
+    if use_tilt:
+        accs = [a for a in (get_acc_base(m) for m in station.stationing_measurements) if a is not None]
+        if accs:
+            units = [a / np.linalg.norm(a) for a in accs if np.linalg.norm(a) > 1e-6]
+            if units:
+                u = np.mean(units, axis=0)
+                u = ACC_SIGN * u / np.linalg.norm(u)
+                graph_eval.add(gtsam.CustomFactor(
+                    tilt_noise, [T_world_base_key], partial(gravity_tilt_factor, u)))
 
     result = gtsam.GaussNewtonOptimizer(
         graph_eval, initial_estimate, gtsam.GaussNewtonParams()).optimize()
@@ -172,21 +176,23 @@ if __name__ == "__main__":
     t_ee_prism_est = calibrate_prism_offset(robot, calibration_measurements)
     print(f"Estimated t_ee_prism: {t_ee_prism_est}")
 
-    results_base, results_surr = {}, {}
+    modes = {  # name: (use_surrogate, use_tilt)
+        "rigid": (False, False),
+        "rigid+tilt": (False, True),
+        "surr": (True, False),
+        "surr+tilt": (True, True),
+    }
+    all_results = {k: {} for k in modes}
     for station in evaluation_stations:
-        # Baseline: rigid kinematics, no surrogate, no tilt
-        T_base = build_and_solve_station_graph(robot, station, t_ee_prism_est, None, use_tilt=False)
-        results_base.setdefault(station.height, []).extend(
-            evaluate_station(robot, station, T_base, t_ee_prism_est, None))
+        for name, (use_s, use_t) in modes.items():
+            b = bundle if use_s else None
+            T_est = build_and_solve_station_graph(robot, station, t_ee_prism_est, b, use_tilt=use_t)
+            all_results[name].setdefault(station.height, []).extend(
+                evaluate_station(robot, station, T_est, t_ee_prism_est, b))
 
-        # Surrogate (joints + accelerometers) + optional tilt factor
-        T_surr = build_and_solve_station_graph(
-            robot, station, t_ee_prism_est, bundle, use_tilt=USE_GRAVITY_TILT_FACTOR)
-        results_surr.setdefault(station.height, []).extend(
-            evaluate_station(robot, station, T_surr, t_ee_prism_est, bundle))
-
-    res_base = summarize("rigid baseline", results_base)
-    res_surr = summarize("surrogate+acc ", results_surr)
+    summaries = {name: summarize(f"{name:10s}", r) for name, r in all_results.items()}
+    results_base, res_base = all_results["rigid"], summaries["rigid"]
+    results_surr, res_surr = all_results["surr+tilt"], summaries["surr+tilt"]
 
     # XY error histograms per height, baseline vs surrogate
     heights = list(results_surr.keys())
@@ -205,4 +211,3 @@ if __name__ == "__main__":
         ax.set_xlabel("XY Error [mm]")
     plt.tight_layout()
     plt.show()
-
