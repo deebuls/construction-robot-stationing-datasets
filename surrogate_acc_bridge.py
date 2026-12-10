@@ -12,7 +12,7 @@ def extract_feature_vector(measurement) -> np.ndarray:
 
 
 def load_surrogate(ckpt_path: str, device: str = "cpu"):
-    ckpt = torch.load(ckpt_path, map_location=device)
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     model = DeflectionSurrogateMLP(in_dim=int(ckpt["in_dim"])).to(device)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
