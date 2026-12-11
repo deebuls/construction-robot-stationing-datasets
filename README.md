@@ -1,3 +1,10 @@
+# Updated
+python collect_surrogate_data.py --shape CROSS          # prints per-dataset fit RMS (sanity check)
+python run_surrogate_acc_eval.py --check-acc --targets flat   # pick ACC_SIGN, check frame
+python run_surrogate_acc_eval.py --lodo --feature-set q       # no-IMU ablation
+python run_surrogate_acc_eval.py --lodo --feature-set q_phys
+python run_surrogate_acc_eval.py --lodo --feature-set q_tilt
+
 # Construction Robot Stationing Datasets
 
 This repository contains the stationing datasets used in the publication "[Enhancing Robotic Precision in Construction: A Modular Factor Graph-based Framework for Deflection and Backlash Compensation Using High-Accuracy Accelerometers"](https://doi.org/10.1109/LRA.2024.3506276) (DOI 10.1109/LRA.2024.3506276) recorded on Trailblazer, a prototype of the [Hilti JaiBot](https://www.hilti.group/content/hilti/CP/XX/en/company/media-relations/media-releases/Jaibot.html).
@@ -34,7 +41,7 @@ The following table summarizes the individual datasets provided. Unless otherwis
 
 ## Examples
 
-We provide two examples of how to use the datasets. The file `requirements.txt` contains the python dependencies for `example_kabsch.py`. For running `example_handeye.py`, you additionally need GTSAM with the python bindings installed. 
+We provide two examples of how to use the datasets. The file `requirements.txt` contains the python dependencies for `example_kabsch.py`. For running `example_handeye.py`, you additionally need GTSAM with the python bindings installed.
 
 ### example_kabsch.py
 

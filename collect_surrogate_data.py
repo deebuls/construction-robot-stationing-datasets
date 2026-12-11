@@ -1,66 +1,84 @@
+"""Collect (features, residual) pairs for the deflection surrogate.
+
+Fixes vs. the first version:
+  * labels use the CALIBRATED prism offset (same one used at inference), not the URDF's nominal one
+  * the rigid fit direction is explicit and sanity-checked (residual RMS is printed per dataset)
+  * raw quantities are stored (not features) so feature sets can be changed without re-collecting
+  * dataset / station / waypoint ids are stored to allow leave-one-dataset-out and waypoint splits
+"""
+import argparse
+
 import kinpy as kp
 import numpy as np
-from include.kabsch import kabsch
+
 from include.measurement import StationingShape, read_dataset_from_yaml
+from surrogate_common import (calibrate_prism_offset, fit_rigid, get_acc_base, get_acc_column,
+                              joint_vector, prism_in_base)
 
-URDF_PATH = "data/trailblazer.urdf"
-TRAIN_FILES = [
-    "data/datasets/flat.yaml",
-    "data/datasets/wood_left_track.yaml",
-    "data/datasets/seesaw.yaml",
-    "data/datasets/diagonal_wood.yaml",
-    "data/datasets/orthogonal_wood.yaml",
-]
+DATASETS = ["flat", "pallet", "orthogonal_wood", "wood_left_track", "seesaw", "diagonal_wood", "outdoor"]
 
 
-def extract_features_and_targets(yaml_paths: list[str], urdf_path: str):
+def collect(data_dir, urdf_path, shape_name, calibration="flat", max_fit_rms=0.03):
+    shape = getattr(StationingShape, shape_name)
     robot = kp.build_chain_from_urdf(open(urdf_path).read())
-    X_list, Y_list = [], []
 
-    for path in yaml_paths:
-        stations, _ = read_dataset_from_yaml(path, StationingShape.CROSS)
-        for station in stations:
-            all_meas = list(station.stationing_measurements) + list(
-                station.evaluation_measurements
-            )
-            if len(all_meas) < 4:
+    _, calib_meas = read_dataset_from_yaml(f"{data_dir}/{calibration}.yaml", shape)
+    t_ee_prism = calibrate_prism_offset(robot, calib_meas)
+    print(f"calibrated t_ee_prism = {t_ee_prism}")
+
+    rows = {k: [] for k in ["q", "a_base", "a_col", "y", "dataset", "station", "waypoint", "is_stationing"]}
+    joint_names, wp_ids = None, {}
+
+    for name in DATASETS:
+        stations, _ = read_dataset_from_yaml(f"{data_dir}/{name}.yaml", shape)
+        rms_all = []
+        for si, station in enumerate(stations):
+            ms = [(m, True) for m in station.stationing_measurements] + \
+                 [(m, False) for m in station.evaluation_measurements]
+            if len(ms) < 4:
+                continue
+            fk_pts = np.array([prism_in_base(robot, m, t_ee_prism) for m, _ in ms])
+            ts_pts = np.array([np.asarray(m.t_plt_prism, float) for m, _ in ms])
+
+            # Fit T_world_base: ts ~= R @ fk + t  (fk in base frame -> world).
+            R, t = fit_rigid(fk_pts, ts_pts)
+            gt_base = (ts_pts - t) @ R          # = R^T (ts - t), i.e. total-station points in base frame
+            res = gt_base - fk_pts              # deflection residual in the base frame [m]
+            rms = float(np.sqrt((res ** 2).sum(1).mean()))
+            rms_all.append(rms)
+            if rms > max_fit_rms:
+                print(f"  [warn] {name} station {si}: fit RMS {rms*1e3:.1f} mm -- skipped")
                 continue
 
-            fk_pts = []
-            plt_pts = []
-            x_vecs = []
+            for (m, is_stat), r in zip(ms, res):
+                q = joint_vector(m)
+                joint_names = joint_names or list(m.joint_names)
+                key = tuple(np.round(q, 3))
+                wp = wp_ids.setdefault(key, len(wp_ids))
+                rows["q"].append(q)
+                rows["a_base"].append(get_acc_base(m))
+                rows["a_col"].append(get_acc_column(m))
+                rows["y"].append(r)
+                rows["dataset"].append(name)
+                rows["station"].append(si)
+                rows["waypoint"].append(wp)
+                rows["is_stationing"].append(is_stat)
+        print(f"{name:16s} stations={len(rms_all):3d}  mean residual RMS after rigid fit = "
+              f"{1e3*np.mean(rms_all):.2f} mm   (expect a few mm; ~50+ mm means a frame/direction bug)")
 
-            for m in all_meas:
-                q_dict = {
-                    name: m.joint_states[i] for i, name in enumerate(m.joint_names)
-                }
-                fk_res = robot.forward_kinematics(q_dict)
-                t_base_fk = fk_res["prism"].matrix()[0:3, 3]
-
-                fk_pts.append(t_base_fk)
-                plt_pts.append(np.asarray(m.t_plt_prism, dtype=np.float64))
-                q_vec = np.asarray(m.joint_states, dtype=np.float32).ravel()
-                a_base = np.asarray(m.a_base, dtype=np.float32).ravel()
-                a_column = np.asarray(m.a_column, dtype=np.float32).ravel()
-                x_vecs.append(np.concatenate([q_vec, a_base, a_column]))
-
-            fk_pts = np.asarray(fk_pts)
-            plt_pts = np.asarray(plt_pts)
-
-            # Map total-station points into base frame to isolate deflection residuals
-            R_base_plt, t_base_plt, _ = kabsch(fk_pts, plt_pts, scale=False)
-            gt_base_pts = (R_base_plt @ plt_pts.T).T + t_base_plt
-            residuals = (gt_base_pts - fk_pts).astype(np.float32)
-
-            for x, res in zip(x_vecs, residuals):
-                # Append accelerometer fields here if exposed on `m` (e.g. m.acc_base, m.acc_tip)
-                X_list.append(x)
-                Y_list.append(res)
-
-    return np.asarray(X_list), np.asarray(Y_list)
+    out = {k: np.asarray(v) for k, v in rows.items()}
+    out["joint_names"] = np.asarray(joint_names)
+    out["t_ee_prism"] = t_ee_prism
+    return out
 
 
 if __name__ == "__main__":
-    X, Y = extract_features_and_targets(TRAIN_FILES, URDF_PATH)
-    np.savez("surrogate_train_data.npz", X=X, Y=Y)
-    print(f"Saved {len(X)} samples: X={X.shape}, Y={Y.shape}")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-dir", default="data/datasets")
+    ap.add_argument("--urdf", default="data/trailblazer.urdf")
+    ap.add_argument("--shape", default="CROSS", help="StationingShape member; the paper uses the square one")
+    ap.add_argument("--out", default="surrogate_train_data.npz")
+    a = ap.parse_args()
+    d = collect(a.data_dir, a.urdf, a.shape)
+    np.savez(a.out, **d)
+    print(f"saved {len(d['y'])} samples, {len(set(d['waypoint'].tolist()))} unique waypoints -> {a.out}")
