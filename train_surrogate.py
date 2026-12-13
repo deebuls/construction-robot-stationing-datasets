@@ -105,7 +105,7 @@ if __name__ == "__main__":
     ap.add_argument("--npz", default="surrogate_train_data.npz")
     ap.add_argument("--holdout", nargs="*", default=["pallet", "outdoor"])
     ap.add_argument("--feature-set", default="q_tilt", choices=FEATURE_SETS)
-    ap.add_argument("--ensemble", type=int, default=3)
+    ap.add_argument("--ensemble", type=int, default=1)
     ap.add_argument("--val-frac", type=float, default=0.15)
     ap.add_argument("--epochs", type=int, default=400)
     ap.add_argument("--out", default="surrogate_acc_ckpt.pt")

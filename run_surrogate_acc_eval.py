@@ -64,13 +64,44 @@ def prism_points(robot, ms, t_ee_prism, bundle, sigma_floor):
     return np.array(pts), np.array(sig)
 
 
-def mean_up_vector(ms, acc_sign):
+def mean_up_vector(ms, acc_sign, R_off=None):
+    """Mean measured 'up' direction (base frame), optionally corrected by the calibrated offset."""
     us = [get_acc_base(m) for m in ms]
     us = [u / np.linalg.norm(u) for u in us if np.linalg.norm(u) > 1e-6]
     if not us:
         return None
-    u = np.mean(us, axis=0)
-    return acc_sign * u / np.linalg.norm(u)
+    u = acc_sign * np.mean(us, axis=0)
+    u = u / np.linalg.norm(u)
+    return u if R_off is None else R_off @ u
+
+
+def rotation_between(a, b):
+    """Minimal rotation matrix taking unit vector a to unit vector b (Rodrigues)."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    v, c = np.cross(a, b), float(a @ b)
+    n = np.linalg.norm(v)
+    if n < 1e-12:
+        return np.eye(3)
+    K = skew(v / n)
+    th = np.arctan2(n, c)
+    return np.eye(3) + np.sin(th) * K + (1 - np.cos(th)) * (K @ K)
+
+
+def estimate_acc_offset(robot, calib_meas, t_ee_prism, acc_sign):
+    """Constant accelerometer offset (bias + mounting) from the calibration dataset.
+
+    On `flat` the base pose is fixed, so one rigid fit gives R_world_base; the expected 'up' in the
+    base frame is R^T @ up. Returns R_off with R_off @ u_meas ~= expected (same idea as the paper's
+    VJM&BT, which only trusts *relative* tilt, and as its bias state)."""
+    pts = np.array([prism_in_base(robot, m, t_ee_prism) for m in calib_meas])
+    ts = np.array([np.asarray(m.t_plt_prism, float) for m in calib_meas])
+    R, _ = fit_rigid(pts, ts)
+    u_exp = R.T @ WORLD_UP
+    u_meas = mean_up_vector(calib_meas, acc_sign)
+    R_off = rotation_between(u_meas, u_exp)
+    ang = np.degrees(np.arccos(np.clip(float(u_meas @ u_exp), -1, 1)))
+    print(f"accelerometer offset on calibration data: {ang:.2f} deg (applied as a constant rotation)")
+    return R_off
 
 
 def solve_station(robot, station, t_ee_prism, bundle, use_tilt, cfg):
@@ -87,7 +118,7 @@ def solve_station(robot, station, t_ee_prism, bundle, use_tilt, cfg):
     for p, z, s in zip(pts, meas, sig):
         g.add(gtsam.CustomFactor(gtsam.noiseModel.Diagonal.Sigmas(s), [key], partial(position_factor, p, z)))
     if use_tilt:
-        u = mean_up_vector(ms, cfg.acc_sign)
+        u = mean_up_vector(ms, cfg.acc_sign, getattr(cfg, 'acc_R_off', None))
         if u is not None:   # ONE factor per station, from the mean direction
             g.add(gtsam.CustomFactor(gtsam.noiseModel.Diagonal.Sigmas([cfg.tilt_sigma] * 3),
                                      [key], partial(gravity_tilt_factor, u)))
@@ -107,7 +138,19 @@ def r95(res):
             1e3 * np.percentile(np.abs(res[:, 2]), 95))
 
 
+def usable(st, min_stat=3):
+    """A station needs >=3 stationing points to fit a pose and >=1 evaluation point to score."""
+    return len(st.stationing_measurements) >= min_stat and len(st.evaluation_measurements) >= 1
+
+
 def evaluate_dataset(robot, stations, t_ee_prism, bundle, cfg):
+    n_all = len(stations)
+    stations = [st for st in stations if usable(st)]
+    print(f"  {len(stations)}/{n_all} usable stations "
+          f"(stationing pts: {sorted({len(s.stationing_measurements) for s in stations})}, "
+          f"eval pts: {sorted({len(s.evaluation_measurements) for s in stations})[:5]}...)")
+    if not stations:
+        raise RuntimeError("no usable stations -- check StationingShape (--shape) for this dataset")
     out = {}
     for mode, (use_s, use_t) in MODES.items():
         b = bundle if use_s else None
@@ -121,9 +164,12 @@ def evaluate_dataset(robot, stations, t_ee_prism, bundle, cfg):
 
 def check_acc_convention(robot, stations, t_ee_prism, cfg, n=10):
     """Angle between R_world_base @ (sign*u) and world up on the flat dataset. Should be ~ a few deg."""
+    stations = [st for st in stations if usable(st)][:n]
+    if not stations:
+        print("  no usable stations for the accelerometer check"); return
     for sign in (+1.0, -1.0):
         angs = []
-        for st in stations[:n]:
+        for st in stations:
             T = solve_station(robot, st, t_ee_prism, None, False, cfg)
             u = mean_up_vector(st.stationing_measurements, sign)
             if u is not None:
@@ -151,15 +197,23 @@ if __name__ == "__main__":
     ap.add_argument("--acc-sign", type=float, default=1.0)
     ap.add_argument("--sigma-floor", type=float, default=0.001)  # m
     ap.add_argument("--check-acc", action="store_true")
+    ap.add_argument("--acc-offset", action="store_true",
+                    help="calibrate a constant accelerometer offset on the calibration dataset")
+    ap.add_argument("--epochs", type=int, default=800)
+    ap.add_argument("--check-dataset", default="pallet", help="dataset used by --check-acc (not flat)")
     cfg = ap.parse_args()
 
     shape = getattr(StationingShape, cfg.shape)
     robot = kp.build_chain_from_urdf(open(cfg.urdf).read())
-    flat_stations, calib_meas = read_dataset_from_yaml(f"{cfg.data_dir}/{cfg.calibration}.yaml", shape)
+    _, calib_meas = read_dataset_from_yaml(f"{cfg.data_dir}/{cfg.calibration}.yaml", shape)
     t_ee_prism = calibrate_prism_offset(robot, calib_meas)
     print(f"t_ee_prism = {t_ee_prism}")
+    cfg.acc_R_off = (estimate_acc_offset(robot, calib_meas, t_ee_prism, cfg.acc_sign)
+                     if cfg.acc_offset else np.eye(3))
     if cfg.check_acc:
-        check_acc_convention(robot, flat_stations, t_ee_prism, cfg)
+        chk, _ = read_dataset_from_yaml(f"{cfg.data_dir}/{cfg.check_dataset}.yaml", shape)
+        print(f"accelerometer check on '{cfg.check_dataset}' ({len(chk)} stations)")
+        check_acc_convention(robot, chk, t_ee_prism, cfg)
 
     fixed_bundle = None if cfg.lodo else load_surrogate(cfg.ckpt)
     table, pooled = {}, {m: [] for m in MODES}
@@ -167,13 +221,15 @@ if __name__ == "__main__":
         if cfg.lodo:
             ck = os.path.join(tempfile.gettempdir(), f"surrogate_lodo_{tgt}.pt")
             print(f"\n== LODO: training without '{tgt}' ({cfg.feature_set})")
-            train_surrogate(cfg.npz, [tgt], cfg.feature_set, ck, n_ensemble=cfg.ensemble)
+            train_surrogate(cfg.npz, [tgt], cfg.feature_set, ck, n_ensemble=cfg.ensemble,
+                            epochs=cfg.epochs)
             bundle = load_surrogate(ck)
         else:
             bundle = fixed_bundle
             if tgt not in bundle["holdout"]:
                 print(f"[warn] '{tgt}' was in the training set of {cfg.ckpt} -> optimistic numbers")
         stations, _ = read_dataset_from_yaml(f"{cfg.data_dir}/{tgt}.yaml", shape)
+        print(f"[{tgt}]")
         res = evaluate_dataset(robot, stations, t_ee_prism, bundle, cfg)
         table[tgt] = {m: r95(r) for m, r in res.items()}
         for m, r in res.items():
@@ -185,3 +241,5 @@ if __name__ == "__main__":
         print(f"{tgt:18s}" + "".join(f"{row[m][0]:8.1f} |{row[m][1]:5.1f}" for m in MODES))
     allrow = {m: r95(np.concatenate(v)) for m, v in pooled.items()}
     print(f"{'ALL':18s}" + "".join(f"{allrow[m][0]:8.1f} |{allrow[m][1]:5.1f}" for m in MODES))
+    
+
