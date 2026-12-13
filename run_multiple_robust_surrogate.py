@@ -17,6 +17,44 @@ ALL_TARGETS = ["pallet", "orthogonal_wood", "wood_left_track", "seesaw", "diagon
 DEFAULT_HIDDEN_SIZES = [32, 64, 128, 256]
 MODES = {"surr": (True, False)}
 
+def plot_rms_vs_fg95(rows, out_png="model_rms_vs_fg95_scatter.png"):
+    """Scatter plot: x = model RMS [mm], y = factor graph 95% error [mm], size = hidden dim."""
+    import matplotlib.pyplot as plt
+
+    markers = {
+        "gaussian-beta": "o",
+        "student-t-fixed-mu": "s",
+        "laplace": "^",
+        "cauchy": "D",
+    }
+    fig, ax = plt.subplots(figsize=(7.5, 5.0))
+    for loss_name in sorted({r["loss"] for r in rows}):
+        sub = [r for r in rows if r["loss"] == loss_name]
+        ax.scatter(
+            [r["rms_mm"] for r in sub],
+            [r["fg95_mm"] for r in sub],
+            s=[r["hidden"] * 1.4 for r in sub],
+            marker=markers.get(loss_name, "o"),
+            alpha=0.82,
+            edgecolors="black",
+            linewidths=0.7,
+            label=loss_name,
+        )
+        for r in sub:
+            ax.annotate(
+                f"h={r['hidden']}",
+                (r["rms_mm"], r["fg95_mm"]),
+                textcoords="offset points",
+                xytext=(5, 4),
+                fontsize=8,
+            )
+    ax.set_xlabel("Surrogate Model Residual RMS [mm]")
+    ax.set_ylabel("Factor Graph 95% Error [mm]")
+    ax.set_title("Model RMS vs. Factor Graph 95% Error (Size = Hidden Dim)")
+    ax.grid(True, linestyle="--", alpha=0.4)
+    ax.legend(title="Loss Function", loc="best")
+    plt.tight_layout()
+    plt.savefig(out_png, dpi=160)
 
 def position_factor(p_base, meas, this, values, J):
     """r = T_world_base * p_base - meas. Right perturbation T*Exp(xi), xi=(omega, rho)."""
@@ -190,3 +228,15 @@ if __name__ == "__main__":
             xy95, z95 = results_grid[(hidden, normalize_loss_name(loss_name))]
             row_str += f"{xy95:8.1f} |{z95:6.1f}  "
         print(row_str)
+
+    rows = [
+        {
+            "hidden": hidden,
+            "loss": normalize_loss_name(loss_name),
+            "rms_mm": results_grid[(hidden, normalize_loss_name(loss_name))]["rms_mm"],
+            "fg95_mm": results_grid[(hidden, normalize_loss_name(loss_name))]["xy95"],
+        }
+        for hidden in cfg.hidden_sizes
+        for loss_name in cfg.losses
+    ]
+    plot_rms_vs_fg95(rows)

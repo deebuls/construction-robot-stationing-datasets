@@ -97,7 +97,8 @@ def train_surrogate(npz_path, holdout, feature_set, out_path, val_frac=0.15, n_e
         report(val, "held-out waypoints (val)")
         for h in holdout:
             report(ds == h, f"held-out dataset {h}")
-    return out_path
+    return out_path, 1e3*rms3d(y - mu)
+    if verbose:
 
 
 if __name__ == "__main__":
